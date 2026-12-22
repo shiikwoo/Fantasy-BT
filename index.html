@@ -6208,21 +6208,20 @@ function renderSeasonView() {
       divGrid.appendChild(card);
     });
   }
-  // 1. Descobrir a semana atual da temporada para aplicar os nomes da Pós-Temporada dinamicamente
-  const maxWeek = seasonGames.length > 0 ? Math.max(...seasonGames.map(g => g[1])) : 0;
-  
+ // 1. Usa todas as semanas (incluindo pós-temporada) para descobrir a semana atual
+  // enquanto seasonGames permanece travado em <= 14 para congelar a classificação regular
+  const allSeasonGames = RAW_DATA.filter(r => r[0] === currentSeasonYear);
+  const maxWeek = allSeasonGames.length > 0 ? Math.max(...allSeasonGames.map(g => g[1])) : 0;
+
   function getPostseasonMatchLabel(bracketType, currentWeek, matchIndex) {
       let projectedWeek = currentWeek + 1; // A tabela projeta a próxima semana
-      
+
       if (projectedWeek <= 15) {
-          // Semana 15 = Quartas de final
           return bracketType === 'playoffs' ? 'Quartas' : 'Quartas (9º-16º)';
       } else if (projectedWeek === 16) {
-          // Semana 16 = Semifinais e disputas intermediárias
           if (bracketType === 'playoffs') return matchIndex < 2 ? 'Semifinal' : '5º ao 8º lugar';
           else return matchIndex < 2 ? 'Semi (9º-12º)' : '13º ao 16º lugar';
       } else {
-          // Semana 17 = Finais e disputas de posição finais
           if (bracketType === 'playoffs') {
               if (matchIndex === 0) return 'Final 🏆';
               if (matchIndex === 1) return '3º e 4º 🥉';
@@ -6238,25 +6237,110 @@ function renderSeasonView() {
       return `Jogo ${matchIndex + 1}`;
   }
 
+  function resolveMatchOutcome(week, entryA, entryB) {
+    const game = allSeasonGames.find(r =>
+      r[1] === week && (
+        (r[2] === entryA.team.name && r[5] === entryB.team.name) ||
+        (r[2] === entryB.team.name && r[5] === entryA.team.name)
+      )
+    );
+    if (!game) return null;
+    const ptsA = game[2] === entryA.team.name ? game[4] : game[7];
+    const ptsB = game[2] === entryB.team.name ? game[4] : game[7];
+    // Em caso de empate no mata-mata, avança o melhor seed (menor número)
+    const aWon = ptsA > ptsB || (ptsA === ptsB && entryA.seed < entryB.seed);
+    return {
+      winner: aWon ? entryA : entryB,
+      loser: aWon ? entryB : entryA,
+      ptsW: aWon ? ptsA : ptsB,
+      ptsL: aWon ? ptsB : ptsA
+    };
+  }
 
+  function makeBracketPair(a, b, statusHtml) {
+    const first = a.seed <= b.seed ? a : b;
+    const second = a.seed <= b.seed ? b : a;
+    return {
+      highTeam: first.team,
+      highSeed: first.seed,
+      lowTeam: second.team,
+      lowSeed: second.seed,
+      wasSwapped: false,
+      note: '',
+      statusHtml
+    };
+  }
 
-  // Ordenação dos Campeões e Vices
+  function buildDynamicBracket(qfMatchups, bracketType) {
+    // Até a Semana 14 exibe as Quartas com proteção divisional
+    if (maxWeek < 15) return qfMatchups;
+
+    // Semana 15 encerrada -> avança para Semana 16 (Semifinais e disputas intermediárias)
+    const qfResults = qfMatchups.map(m =>
+      resolveMatchOutcome(15, { team: m.highTeam, seed: m.highSeed }, { team: m.lowTeam, seed: m.lowSeed })
+    );
+    if (qfResults.some(r => !r)) return qfMatchups;
+
+    const badgeWin = '<span class="badge-tag" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3); font-size: 10px;">Vencedores Quartas</span>';
+    const loserLabel = bracketType === 'playoffs' ? 'Disputa 5º-8º' : 'Disputa 13º-16º';
+    const badgeLose = `<span class="badge-tag" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.3); font-size: 10px;">${loserLabel}</span>`;
+
+    const semiRound = [
+      makeBracketPair(qfResults[0].winner, qfResults[1].winner, badgeWin),
+      makeBracketPair(qfResults[2].winner, qfResults[3].winner, badgeWin),
+      makeBracketPair(qfResults[0].loser, qfResults[1].loser, badgeLose),
+      makeBracketPair(qfResults[2].loser, qfResults[3].loser, badgeLose)
+    ];
+
+    if (maxWeek < 16) return semiRound;
+
+    // Semana 16 encerrada -> avança para Semana 17 (Finais e definições de colocação)
+    const sfResults = semiRound.map(m =>
+      resolveMatchOutcome(16, { team: m.highTeam, seed: m.highSeed }, { team: m.lowTeam, seed: m.lowSeed })
+    );
+    if (sfResults.some(r => !r)) return semiRound;
+
+    const badgeFinal = '<span class="badge-tag" style="background: rgba(251, 191, 36, 0.2); color: #fbbf24; border-color: #fbbf24; font-size: 10px;">Final Definida</span>';
+    const badgePlace = '<span class="badge-tag" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.3); font-size: 10px;">Decisão Posição</span>';
+
+    const finalRound = [
+      makeBracketPair(sfResults[0].winner, sfResults[1].winner, badgeFinal),
+      makeBracketPair(sfResults[0].loser, sfResults[1].loser, badgePlace),
+      makeBracketPair(sfResults[2].winner, sfResults[3].winner, badgePlace),
+      makeBracketPair(sfResults[2].loser, sfResults[3].loser, badgePlace)
+    ];
+
+    // Quando a Semana 17 encerrar, exibe o vencedor e o placar final no status
+    if (maxWeek >= 17) {
+      finalRound.forEach((m, idx) => {
+        const res = resolveMatchOutcome(17, { team: m.highTeam, seed: m.highSeed }, { team: m.lowTeam, seed: m.lowSeed });
+        if (res) {
+          const icon = idx === 0 && bracketType === 'playoffs' ? '🏆 ' : '✓ ';
+          m.statusHtml = `<span class="badge-tag" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border-color: #10b981; font-size: 10px;">${icon}${res.winner.team.name} (${res.ptsW.toFixed(1)} x ${res.ptsL.toFixed(1)})</span>`;
+        }
+      });
+    }
+
+    return finalRound;
+  }
+
+  // Ordenação dos Campeões e Vices (baseada somente nas Semanas 1-14)
   const sortedChamps = sortTeamsCustom(championsGroup);
   const sortedRunners = sortTeamsCustom(runnersUpGroup);
   const sortedThirds = sortTeamsCustom(thirdPlaceGroup);
   const sortedFourths = sortTeamsCustom(fourthPlaceGroup);
   const sortedEliminated = sortTeamsCustom(eliminatedGroup);
 
-  // Geração dos Duelos Protegidos da 1ª Rodada (Árvore da NFL / Fantasy)
-  const playoffMatchups = getProtectedBracket(sortedChamps, sortedRunners, 1);
-  const consolationMatchups = getProtectedBracket(sortedThirds, sortedFourths, 9);
+  // Geração da árvore dinâmica (Quartas -> Semis -> Finais)
+  const playoffMatchups = buildDynamicBracket(getProtectedBracket(sortedChamps, sortedRunners, 1), 'playoffs');
+  const consolationMatchups = buildDynamicBracket(getProtectedBracket(sortedThirds, sortedFourths, 9), 'consolation');
 
   // Renderizar Chaveamento de Playoffs
   const pBody = document.getElementById('playoffsBracketBody');
   if (pBody) {
     pBody.innerHTML = playoffMatchups.map((m, idx) => `
       <tr style="border-bottom: 1px solid var(--border-color); ${m.wasSwapped ? 'background: rgba(245, 158, 11, 0.04);' : ''}">
-        <td style=\"font-weight: 800; color: var(--accent-gold); font-size: 13px;\">${getPostseasonMatchLabel('playoffs', maxWeek, idx)}</td>
+        <td style="font-weight: 800; color: var(--accent-gold); font-size: 13px;">${getPostseasonMatchLabel('playoffs', maxWeek, idx)}</td>
         <td>
           <span class="rank-badge rank-1" style="width: auto; padding: 0 6px; height: 20px; font-size: 11px; margin-right: 6px;">#${m.highSeed}</span>
           <strong style="color: #fff; cursor: pointer;" onclick="inspectPlayer('${m.highTeam.name}')">${m.highTeam.name}</strong>
@@ -6269,9 +6353,11 @@ function renderSeasonView() {
           <div style="font-size: 11px; color: var(--text-muted);">${m.lowTeam.division} • ${m.lowTeam.wins}-${m.lowTeam.losses} (${m.lowTeam.pf.toFixed(1)} PF)</div>
         </td>
         <td style="text-align: center;">
-          ${m.wasSwapped 
-            ? `<span class="badge-tag" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: #f59e0b; font-size: 10px;" title="${m.note}">⚠️ Inversão Divisional</span>` 
-            : `<span class="badge-tag" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3); font-size: 10px;">Natural ✓</span>`}
+          ${m.statusHtml
+            ? m.statusHtml
+            : (m.wasSwapped
+              ? `<span class="badge-tag" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: #f59e0b; font-size: 10px;" title="${m.note}">⚠️ Inversão Divisional</span>`
+              : `<span class="badge-tag" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3); font-size: 10px;">Natural ✓</span>`)}
         </td>
       </tr>
     `).join('');
@@ -6282,7 +6368,7 @@ function renderSeasonView() {
   if (cBody) {
     cBody.innerHTML = consolationMatchups.map((m, idx) => `
       <tr style="border-bottom: 1px solid var(--border-color); ${m.wasSwapped ? 'background: rgba(245, 158, 11, 0.04);' : ''}">
-        <td style=\"font-weight: 800; color: #a78bfa; font-size: 13px;\">${getPostseasonMatchLabel('consolation', maxWeek, idx)}</td>
+        <td style="font-weight: 800; color: #a78bfa; font-size: 13px;">${getPostseasonMatchLabel('consolation', maxWeek, idx)}</td>
         <td>
           <span class="rank-badge" style="width: auto; padding: 0 6px; height: 20px; font-size: 11px; margin-right: 6px; background: rgba(139, 92, 246, 0.2); color: #a78bfa;">#${m.highSeed}</span>
           <strong style="color: #fff; cursor: pointer;" onclick="inspectPlayer('${m.highTeam.name}')">${m.highTeam.name}</strong>
@@ -6295,14 +6381,16 @@ function renderSeasonView() {
           <div style="font-size: 11px; color: var(--text-muted);">${m.lowTeam.division} • ${m.lowTeam.wins}-${m.lowTeam.losses}</div>
         </td>
         <td style="text-align: center;">
-          ${m.wasSwapped 
-            ? `<span class="badge-tag" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: #f59e0b; font-size: 10px;" title="${m.note}">⚠️ Inversão Divisional</span>` 
-            : `<span class="badge-tag" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3); font-size: 10px;">Natural ✓</span>`}
+          ${m.statusHtml
+            ? m.statusHtml
+            : (m.wasSwapped
+              ? `<span class="badge-tag" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: #f59e0b; font-size: 10px;" title="${m.note}">⚠️ Inversão Divisional</span>`
+              : `<span class="badge-tag" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3); font-size: 10px;">Natural ✓</span>`)}
         </td>
       </tr>
     `).join('');
   }
-
+  
   // Renderizar Eliminados
   const eBody = document.getElementById('eliminatedTableBody');
   if (eBody) {
