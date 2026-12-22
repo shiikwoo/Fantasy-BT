@@ -68,6 +68,34 @@ def get_last_completed_nfl_week(league_data):
     return max(0, nfl_week - 1)
 
 
+def get_postseason_bracket_rosters(league_id):
+    """Retorna os conjuntos de roster_ids nos Playoffs (winners) e no Consolation (losers)."""
+    playoffs_ids = set()
+    consolation_ids = set()
+
+    try:
+        winners_bracket = fetch_json(f"https://api.sleeper.app/v1/league/{league_id}/winners_bracket") or []
+        for match in winners_bracket:
+            if match.get("t1"):
+                playoffs_ids.add(match["t1"])
+            if match.get("t2"):
+                playoffs_ids.add(match["t2"])
+    except Exception:
+        pass
+
+    try:
+        losers_bracket = fetch_json(f"https://api.sleeper.app/v1/league/{league_id}/losers_bracket") or []
+        for match in losers_bracket:
+            if match.get("t1"):
+                consolation_ids.add(match["t1"])
+            if match.get("t2"):
+                consolation_ids.add(match["t2"])
+    except Exception:
+        pass
+
+    return playoffs_ids, consolation_ids
+
+
 def compute_playoff_odds_from_games(season_games, divisions_dict, upcoming_games, seed=2026, n_sims=3000):
     player_to_div = {}
     for div_name, members in divisions_dict.items():
@@ -229,6 +257,8 @@ def main():
     last_closed_nfl_week = get_last_completed_nfl_week(league_data)
     print(f"Ultima semana NFL concluida segundo calendario: {last_closed_nfl_week}")
 
+    playoffs_roster_ids, consolation_roster_ids = get_postseason_bracket_rosters(LEAGUE_ID)
+
     meta = league_data.get("metadata", {})
     division_names = {
         1: meta.get("division_1", "SMT"),
@@ -317,16 +347,27 @@ def main():
                 })
             matchups_closed_by_week[str(w)] = compact_week_entries
 
-            for _, pair in duelos.items():
+            for mid, pair in duelos.items():
                 if len(pair) == 2:
                     t1, t2 = pair[0], pair[1]
-                    p1 = roster_map.get(t1["roster_id"])
-                    p2 = roster_map.get(t2["roster_id"])
+                    rid1, rid2 = t1["roster_id"], t2["roster_id"]
+                    p1 = roster_map.get(rid1)
+                    p2 = roster_map.get(rid2)
                     if not p1 or not p2:
                         continue
                     pts1 = round(float(t1.get("points") or 0.0), 2)
                     pts2 = round(float(t2.get("points") or 0.0), 2)
-                    fase = "Temporada Regular" if w < playoff_start else "Playoffs"
+
+                    if w < playoff_start:
+                        fase = "Temporada Regular"
+                    else:
+                        if rid1 in playoffs_roster_ids or rid2 in playoffs_roster_ids:
+                            fase = "Playoffs"
+                        elif rid1 in consolation_roster_ids or rid2 in consolation_roster_ids:
+                            fase = "Consolation"
+                        else:
+                            fase = "Playoffs" if (mid is not None and int(mid) <= 4) else "Consolation"
+
                     novos_jogos_ano.append([
                         ano_corrente,
                         w,
@@ -350,8 +391,10 @@ def main():
                             "p2": p2["player"],
                         })
 
+    # Usa apenas jogos da Temporada Regular para travar a classificacao e o Playoff Odds na Semana 14
+    jogos_temporada_regular = [g for g in novos_jogos_ano if g[1] < playoff_start]
     odds_map, enriched_upcoming = compute_playoff_odds_from_games(
-        novos_jogos_ano, divisions_dict, upcoming_games, seed=ano_corrente, n_sims=3000
+        jogos_temporada_regular, divisions_dict, upcoming_games, seed=ano_corrente, n_sims=3000
     )
 
     snapshot_season = {
